@@ -316,6 +316,74 @@ fn store_test_read_list() -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
+#[cfg(feature = "deflate")]
+mod deflate {
+    use super::*;
+    use zarrs_storage::byte_range::ByteRange;
+
+    fn archive() -> Result<(Vec<u8>, Vec<u8>), Box<dyn Error>> {
+        // Force several calls to the decoder with different data in each 64 KiB block.
+        let data = [vec![1; 65_536], vec![2; 65_536], vec![3; 123]].concat();
+        let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        let options =
+            SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+        zip.start_file("data", options)?;
+        zip.write_all(&data)?;
+        zip.start_file("empty", options)?;
+        Ok((zip.finish()?.into_inner(), data))
+    }
+
+    #[test]
+    fn read() -> Result<(), Box<dyn Error>> {
+        let (bytes, data) = archive()?;
+        let storage = Arc::new(MemoryStore::new());
+        let key = StoreKey::new("array.zip")?;
+        storage.set(&key, bytes.into())?;
+        let zip = ZipStorageAdapter::new(storage, key)?;
+        let key = StoreKey::new("data")?;
+        assert_eq!(zip.get(&key)?.unwrap(), data);
+        let ranges = [
+            ByteRange::Suffix(3),
+            (65_534..65_538).into(),
+            ByteRange::Suffix(u64::MAX),
+        ];
+        let mut reads = zip
+            .get_partial_many(&key, Box::new(ranges.into_iter()))?
+            .unwrap();
+        assert_eq!(reads.next().unwrap()?, &[3, 3, 3][..]);
+        assert_eq!(reads.next().unwrap()?, &[1, 1, 2, 2][..]);
+        assert_eq!(reads.next().unwrap()?, data);
+        assert!(zip.get(&StoreKey::new("empty")?)?.unwrap().is_empty());
+        Ok(())
+    }
+
+    #[cfg(feature = "async")]
+    #[tokio::test]
+    async fn read_async() -> Result<(), Box<dyn Error>> {
+        use zarrs_storage::{AsyncWritableStorageTraits, store::AsyncMemoryStore};
+        let (bytes, data) = archive()?;
+        let storage = Arc::new(AsyncMemoryStore::new());
+        let key = StoreKey::new("array.zip")?;
+        storage.set(&key, bytes.into()).await?;
+        let zip = ZipStorageAdapter::new_async(storage, key).await?;
+        let key = StoreKey::new("data")?;
+        assert_eq!(zip.get(&key).await?.unwrap(), data);
+        assert_eq!(
+            zip.get_partial(&key, (65_534..65_538).into())
+                .await?
+                .unwrap(),
+            &[1, 1, 2, 2][..]
+        );
+        assert_eq!(
+            zip.get_partial(&key, ByteRange::Suffix(u64::MAX))
+                .await?
+                .unwrap(),
+            data
+        );
+        Ok(())
+    }
+}
+
 #[cfg(feature = "async")]
 #[tokio::test]
 #[cfg_attr(miri, ignore)]

@@ -43,6 +43,7 @@ harness = false
 
 [features]
 default = []
+deflate = ["rc-zip/deflate"]
 async = ["dep:async-trait", "dep:futures", "zarrs_storage/async"]
 
 [dependencies]

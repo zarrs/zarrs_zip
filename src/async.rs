@@ -9,8 +9,8 @@ use rc_zip::{
     parse::Method,
 };
 use zarrs_storage::{
-    AsyncListableStorageTraits, AsyncMaybeBytesIterator, AsyncReadableStorageTraits, Bytes,
-    StorageError, StoreKey, StorePrefix, StorePrefixes,
+    AsyncListableStorageTraits, AsyncMaybeBytesIterator, AsyncReadableStorageTraits, StorageError,
+    StoreKey, StorePrefix, StorePrefixes,
     byte_range::{ByteRange, ByteRangeIterator, InvalidByteRangeError},
 };
 use zarrs_storage::{StoreKeys, StoreKeysPrefixes};
@@ -201,7 +201,6 @@ impl<TStorage: ?Sized + AsyncReadableStorageTraits> ZipStorageAdapter<TStorage> 
     }
 
     /// Slower path for compressed entries using `EntryFsm` asynchronously.
-    #[allow(clippy::cast_possible_truncation)]
     async fn get_compressed_entry_async(
         &self,
         entry: &Entry,
@@ -209,17 +208,11 @@ impl<TStorage: ?Sized + AsyncReadableStorageTraits> ZipStorageAdapter<TStorage> 
     ) -> Result<AsyncMaybeBytesIterator<'_>, StorageError> {
         let decompressed = self.decompress_entry_async(entry).await?;
 
-        let mut results = Vec::with_capacity(byte_ranges.len());
-        for range in byte_ranges {
-            let range = range.to_range_usize(entry.uncompressed_size);
-            results.push(Ok(Bytes::copy_from_slice(&decompressed[range])));
-        }
-
+        let results = Self::decompressed_ranges(decompressed, byte_ranges);
         Ok(Some(Box::pin(futures::stream::iter(results))))
     }
 
     /// Decompress an entry using `EntryFsm` asynchronously.
-    #[allow(clippy::cast_possible_truncation)]
     async fn decompress_entry_async(&self, entry: &Entry) -> Result<Vec<u8>, StorageError> {
         // Create EntryFsm with the entry
         let mut fsm = EntryFsm::new(Some(entry.clone()), None);
@@ -227,9 +220,8 @@ impl<TStorage: ?Sized + AsyncReadableStorageTraits> ZipStorageAdapter<TStorage> 
         // Read position starts at header_offset (EntryFsm will parse local header first)
         let mut read_offset = entry.header_offset;
 
-        // Pre-allocate output buffer
-        let expected_size = entry.uncompressed_size as usize;
-        let mut decompressed: Vec<u8> = Vec::with_capacity(expected_size);
+        let mut decompressed = Self::decompression_buffer(entry)?;
+        let expected_size = decompressed.len();
         let mut write_offset = 0usize;
 
         loop {
@@ -261,18 +253,7 @@ impl<TStorage: ?Sized + AsyncReadableStorageTraits> ZipStorageAdapter<TStorage> 
                 }
             }
 
-            // Write directly into the spare capacity
-            // SAFETY: We pass uninitialized memory to fsm.process, which will write
-            // `outcome.bytes_written` bytes, and won't read.
-            let spare = decompressed.spare_capacity_mut();
-            let out_slice = unsafe {
-                std::slice::from_raw_parts_mut(
-                    spare.as_mut_ptr().cast::<u8>(),
-                    expected_size.saturating_sub(write_offset),
-                )
-            };
-
-            match fsm.process(out_slice) {
+            match fsm.process(&mut decompressed[write_offset..]) {
                 Ok(FsmResult::Continue((next_fsm, outcome))) => {
                     write_offset += outcome.bytes_written;
                     fsm = next_fsm;
@@ -292,12 +273,6 @@ impl<TStorage: ?Sized + AsyncReadableStorageTraits> ZipStorageAdapter<TStorage> 
             return Err(StorageError::Other(format!(
                 "zip decompressed entry size mismatch: expected {expected_size}, got {write_offset}"
             )));
-        }
-
-        // SAFETY: We verified that write_offset == expected_size, and fsm.process
-        // has initialized all bytes up to write_offset.
-        unsafe {
-            decompressed.set_len(expected_size);
         }
 
         Ok(decompressed)

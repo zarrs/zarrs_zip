@@ -17,6 +17,9 @@ let fs_store = Arc::new(FilesystemStore::new("/path/to/a/directory/zarr.zip")?);
 let zip_store = Arc::new(ZipStorageAdapter::new(fs_store, StoreKey::root())?);
 ```
 
+Enable the `deflate` feature to read DEFLATE-compressed entries.
+Partial reads decompress the entire compressed entry. Stored entries support direct range reads.
+
 See a full example at [examples/zip_array_write_read.rs](./examples/zip_array_write_read.rs).
 
 ## `zarrs` Version Compatibility Matrix

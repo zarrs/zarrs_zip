@@ -9,9 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 - Implement `Debug` for `ZipStorageAdapter`
+- Add a `deflate` feature for DEFLATE-compressed entries
 
 ### Changed
 - Bump `zarrs_storage` to 0.4.4
+
+### Fixed
+- Preserve earlier blocks when decompressing an entry and clamp oversized suffix reads
 
 ## [0.5.2](https://github.com/zarrs/zarrs_zip/releases/tag/v0.5.2) - 2026-06-10
 

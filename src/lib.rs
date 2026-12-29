@@ -13,6 +13,9 @@
 //! # Ok::<_, Box<dyn std::error::Error>>(())
 //! ```
 //!
+//! Enable the `deflate` feature to read DEFLATE-compressed entries.
+//! Partial reads decompress the entire compressed entry. Stored entries support direct range reads.
+//!
 //! See a full example at [examples/zip_array_write_read.rs](https://github.com/zarrs/zarrs_zip/blob/main/examples/zip_array_write_read.rs).
 //!
 //! ## `zarrs` Version Compatibility Matrix
@@ -30,7 +33,10 @@ mod sync;
 #[cfg(feature = "async")]
 mod r#async;
 
-use zarrs_storage::{StorageError, StoreKey, StoreKeyError, StorePrefix, StorePrefixError};
+use zarrs_storage::{
+    Bytes, StorageError, StoreKey, StoreKeyError, StorePrefix, StorePrefixError,
+    byte_range::ByteRange,
+};
 
 use rc_zip::parse::Entry;
 use thiserror::Error;
@@ -88,6 +94,42 @@ impl<TStorage: ?Sized> ZipStorageAdapter<TStorage> {
     fn strip_zip_path_prefix<'a>(name: &'a str, zip_path: &Path) -> Option<&'a str> {
         let prefix = zip_path.to_str().unwrap_or("");
         name.strip_prefix(prefix).filter(|&n| !n.is_empty())
+    }
+
+    fn decompression_buffer(entry: &Entry) -> Result<Vec<u8>, StorageError> {
+        let size = usize::try_from(entry.uncompressed_size)
+            .map_err(|_| StorageError::Other("Zip entry is too large".to_string()))?;
+        let mut buffer = Vec::new();
+        buffer
+            .try_reserve_exact(size)
+            .map_err(|e| StorageError::Other(e.to_string()))?;
+        buffer.resize(size, 0);
+        Ok(buffer)
+    }
+
+    fn decompressed_ranges(
+        data: Vec<u8>,
+        ranges: &[ByteRange],
+    ) -> Vec<Result<Bytes, StorageError>> {
+        let size = data.len() as u64;
+        let data = Bytes::from(data);
+        ranges
+            .iter()
+            .map(|&range| {
+                // Clamp suffixes just as we do for stored entries.
+                let range = match range {
+                    ByteRange::Suffix(len) => ByteRange::Suffix(len.min(size)),
+                    ByteRange::FromStart(..) => range,
+                }
+                .to_range_usize(size);
+                if range == (0..data.len()) {
+                    Ok(data.clone())
+                } else {
+                    // Avoid keeping the entire entry alive for a small read.
+                    Ok(Bytes::copy_from_slice(&data[range]))
+                }
+            })
+            .collect()
     }
 
     /// Get an entry by key using O(1) `HashMap` lookup.
