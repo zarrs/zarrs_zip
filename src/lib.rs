@@ -86,8 +86,12 @@ impl<TStorage: ?Sized> core::fmt::Debug for ZipStorageAdapter<TStorage> {
 
 impl<TStorage: ?Sized> ZipStorageAdapter<TStorage> {
     fn strip_zip_path_prefix<'a>(name: &'a str, zip_path: &Path) -> Option<&'a str> {
-        let prefix = zip_path.to_str().unwrap_or("");
-        name.strip_prefix(prefix).filter(|&n| !n.is_empty())
+        // Match whole path components and keep the trailing slash on directory entries.
+        let mut rest = name;
+        for component in zip_path {
+            rest = rest.strip_prefix(component.to_str()?)?.strip_prefix('/')?;
+        }
+        (!rest.is_empty()).then_some(rest)
     }
 
     /// Get an entry by key using O(1) `HashMap` lookup.

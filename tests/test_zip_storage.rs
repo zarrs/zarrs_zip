@@ -219,6 +219,30 @@ fn zip_path() -> Result<(), Box<dyn Error>> {
 }
 
 #[test]
+fn zip_path_components() -> Result<(), Box<dyn Error>> {
+    let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    let options = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+    zip.add_directory("run/a/", options)?;
+    zip.start_file("run/a/zarr.json", options)?;
+    zip.write_all(b"one")?;
+    zip.start_file("run/ab/zarr.json", options)?;
+    zip.write_all(b"two")?;
+    let storage = Arc::new(MemoryStore::new());
+    let key = StoreKey::new("data.zip")?;
+    storage.set(&key, zip.finish()?.into_inner().into())?;
+
+    for path in [Path::new("run").join("a"), "run/a/".into()] {
+        let store = ZipStorageAdapter::new_with_path(storage.clone(), key.clone(), path)?;
+        let metadata = StoreKey::new("zarr.json")?;
+        assert_eq!(store.list()?, std::slice::from_ref(&metadata));
+        assert_eq!(store.get(&metadata)?.unwrap(), b"one".as_slice());
+    }
+    let store = ZipStorageAdapter::new_with_path(storage, key, "ru")?;
+    assert_eq!(store.list()?, &[]);
+    Ok(())
+}
+
+#[test]
 #[cfg_attr(miri, ignore)]
 fn zip_empty_directory() -> Result<(), Box<dyn Error>> {
     let tmp_dir = tempfile::TempDir::new()?;
